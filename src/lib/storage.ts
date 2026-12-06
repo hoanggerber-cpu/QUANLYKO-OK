@@ -1252,7 +1252,42 @@ export class StorageManager {
     return this.getDtfPricesForCustomer(trimmedName);
   }
 
+  // Object URLs are browser-local previews, never durable cloud references.
+  private static async persistOrderImage(source: string): Promise<string> {
+    if (!/^(blob:|data:|backup-asset:)/i.test(source)) return source;
+    const resolved = this.resolveBackupAsset(source) || source;
+    if (!this.isSupabaseActive || resolved.startsWith('backup-asset:')) {
+      throw new Error('Ảnh chưa đồng bộ. Hãy kết nối Supabase và thử lại, không đóng trang.');
+    }
+    const response = await fetch(resolved);
+    if (!response.ok) throw new Error('Không đọc được ảnh gốc. Vui lòng đính kèm lại ảnh.');
+    const blob = await response.blob();
+    if (!blob.size || !blob.type.startsWith('image/')) throw new Error('Ảnh đính kèm không hợp lệ.');
+    const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : blob.type === 'image/gif' ? 'gif' : 'img';
+    const path = 'originals/sync_' + crypto.randomUUID() + '.' + ext;
+    const { error } = await supabase.storage.from('order-images').upload(path, blob, { contentType: blob.type, upsert: false });
+    if (error) throw new Error('Không tải được ảnh lên Supabase: ' + error.message);
+    return supabase.storage.from('order-images').getPublicUrl(path).data.publicUrl;
+  }
+
+  private static async persistOrderAttachments<T extends Partial<Order>>(order: T): Promise<T> {
+    const pending = new Map<string, Promise<string>>();
+    const persist = (source: string) => {
+      if (!pending.has(source)) pending.set(source, this.persistOrderImage(source));
+      return pending.get(source)!;
+    };
+    const result = { ...order };
+    if (order.orderImages !== undefined) result.orderImages = await Promise.all(order.orderImages.map(persist));
+    if (order.items !== undefined) result.items = await Promise.all(order.items.map(async item => ({
+      ...item,
+      image: item.image ? await persist(item.image) : item.image,
+      extraImages: item.extraImages ? await Promise.all(item.extraImages.map(persist)) : item.extraImages
+    })));
+    return result;
+  }
+
   static async addOrder(order: Omit<Order, 'id' | 'orderCode'> & { createdAt?: string }): Promise<Order> {
+    order = await this.persistOrderAttachments(order);
     const randomCode = Math.floor(1000 + Math.random() * 9000);
     const prefix = order.type === 'dtf' ? 'ORD-DTF-' : 'ORD-TS-';
     const qty = order.type === 'dtf' ? this.extractLengthFromOrder(order) : order.quantity;
@@ -1364,7 +1399,7 @@ export class StorageManager {
   }
 
   static async syncOrderItems(orderId: string, items: any[]): Promise<void> {
-    const itemPayloads = items.map(item => ({
+    const itemPayloads = await Promise.all(items.map(async item => ({
       id: item.id || 'item_' + Math.random().toString(36).substr(2, 9),
       order_id: orderId,
       type: item.type,
@@ -1374,8 +1409,8 @@ export class StorageManager {
       quantity: item.quantity,
       unit_price: item.unitPrice,
       total_price: item.totalPrice,
-      image: item.image || null
-    }));
+      image: item.image ? await this.persistOrderImage(item.image) : null
+    })));
 
     try {
       const { error } = await supabase.from('order_items').insert(itemPayloads);
@@ -1433,6 +1468,7 @@ export class StorageManager {
     const idx = orders.findIndex(o => o.id === id);
     if (idx === -1) return;
 
+    updatedFields = await this.persistOrderAttachments(updatedFields);
     let correctQty = updatedFields.quantity;
     if (orders[idx].type === 'dtf') {
       const merged = { ...orders[idx], ...updatedFields };
@@ -1528,7 +1564,9 @@ export class StorageManager {
             localStorage.setItem('supabase_migration_needed', 'true');
             window.dispatchEvent(new Event('supabase_sync_error'));
           }
-          // Retry without order_images just in case
+          // Never silently discard an explicitly edited attachment list.
+          if (updatedFields.orderImages !== undefined || updatedFields.items !== undefined) throw orderError;
+          // Retry without order_images only for unrelated legacy updates
           const retryPayload = { ...payload };
           delete retryPayload.order_images;
           const { error: retryErr } = await supabase.from('orders').update(retryPayload).eq('id', id);
