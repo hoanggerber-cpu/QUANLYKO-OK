@@ -427,6 +427,23 @@ export default function SalesManager({
   const [manualDtfFile, setManualDtfFile] = useState<File | undefined>(undefined);
   const [uploadingManualDtfImage, setUploadingManualDtfImage] = useState(false);
   const [dtfOrderAttachments, setDtfOrderAttachments] = useState<DtfAttachment[]>([]);
+  const [manualImageSyncBusy, setManualImageSyncBusy] = useState(false);
+  const syncImageManually = async (sources: string[], apply: (urls: Map<string, string>) => void) => {
+    if (manualImageSyncBusy) return;
+    setManualImageSyncBusy(true);
+    const urls = new Map<string, string>();
+    try {
+      for (const source of new Set(sources)) urls.set(source, await StorageManager.persistOrderImage(source));
+      apply(urls);
+      showToast('Đã tải ảnh lên Supabase. Hãy lưu đơn để đồng bộ liên kết ảnh.', 'success');
+    } catch (error) {
+      apply(urls);
+      console.error('Manual image sync failed:', error);
+      showToast('Đồng bộ ảnh thất bại. Giữ nguyên ảnh và thử lại.', 'error');
+    } finally {
+      setManualImageSyncBusy(false);
+    }
+  };
 
   // New T-shirt group selection and size-matrix state variables
   const [selectedTshirtGroup, setSelectedTshirtGroup] = useState<string>('');
@@ -2610,6 +2627,12 @@ export default function SalesManager({
                                 disabled={uploadingManualDtfImage}
                               />
                             </label>
+                            <button type="button" disabled={manualImageSyncBusy || (!manualDtfImage && !dtfOrderAttachments.length)}
+                              className="block px-3 py-1 text-xs font-bold text-sky-700 border rounded disabled:opacity-50"
+                              onClick={() => void syncImageManually([...(manualDtfImage ? [manualDtfImage] : []), ...dtfOrderAttachments.map(a => a.image)], urls => {
+                                setManualDtfImage(prev => prev ? urls.get(prev) || prev : prev);
+                                setDtfOrderAttachments(prev => prev.map(a => urls.has(a.image) ? { ...a, image: urls.get(a.image)!, rawFile: undefined } : a));
+                              })}>{manualImageSyncBusy ? 'Đang đồng bộ...' : '☁ Đồng bộ ảnh lên Supabase'}</button>
                             <div className="text-[10px] text-slate-400">
                               Chọn nhiều ảnh hoặc Ctrl+V nhiều ảnh vào cửa sổ này.
                             </div>
@@ -2952,6 +2975,9 @@ export default function SalesManager({
                       <div className="flex-1 space-y-0.5">
                         <span className="block text-xs font-bold text-slate-700">Tải tệp hình in lên</span>
                         <span className="block text-[10px] text-slate-400">Chọn tệp hình ảnh thực tế thi công</span>
+                        <button type="button" disabled={manualImageSyncBusy || !tshirtPrintImage}
+                          className="block px-3 py-1 text-xs font-bold text-sky-700 border rounded disabled:opacity-50"
+                          onClick={() => tshirtPrintImage && void syncImageManually([tshirtPrintImage], urls => setTshirtPrintImage(prev => prev ? urls.get(prev) || prev : prev))}>{manualImageSyncBusy ? 'Đang đồng bộ...' : '☁ Đồng bộ ảnh lên Supabase'}</button>
                         <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-105 border border-blue-150 text-blue-700 text-xs font-bold rounded-lg transition-colors cursor-pointer mt-1">
                           <Upload className="w-3.5 h-3.5" />
                           <span>{uploadingTshirtPrintImage ? 'Đang tải...' : 'Upload Hình In Lên Áo'}</span>
@@ -4055,6 +4081,9 @@ export default function SalesManager({
                     />
                   </label>
                 </div>
+                <button type="button" disabled={manualImageSyncBusy || !editDtfImages.length}
+                  className="px-3 py-2 text-xs font-bold text-sky-700 border rounded disabled:opacity-50"
+                  onClick={() => void syncImageManually(editDtfImages.map(a => a.image), urls => setEditDtfImages(prev => prev.map(a => urls.has(a.image) ? { ...a, image: urls.get(a.image)!, rawFile: undefined } : a)))}>{manualImageSyncBusy ? 'Đang đồng bộ...' : '☁ Đồng bộ ảnh lên Supabase'}</button>
                 {editDtfImages.length > 0 ? (
                   <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
                     {editDtfImages.map((attachment, index) => (
