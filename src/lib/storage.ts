@@ -1253,7 +1253,7 @@ export class StorageManager {
   }
 
   // Object URLs are browser-local previews, never durable cloud references.
-  private static async persistOrderImage(source: string): Promise<string> {
+  static async persistOrderImage(source: string): Promise<string> {
     if (!/^(blob:|data:|backup-asset:)/i.test(source)) return source;
     const resolved = this.resolveBackupAsset(source) || source;
     if (!this.isSupabaseActive || resolved.startsWith('backup-asset:')) {
