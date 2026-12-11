@@ -1256,8 +1256,11 @@ export class StorageManager {
   // Separate durable image journal; backup restore never clears this database.
   private static openPendingImageDb(): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open('petshirt-pending-images', 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('images');
+      const req = indexedDB.open('petshirt-pending-images', 2);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('images')) req.result.createObjectStore('images');
+        if (!req.result.objectStoreNames.contains('orders')) req.result.createObjectStore('orders', { keyPath: 'id' });
+      };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -1290,6 +1293,78 @@ export class StorageManager {
         req.onerror = () => reject(req.error);
       });
     } finally { db.close(); }
+  }
+
+  private static pendingOrderIds = new Set<string>();
+  private static queueRunning: Promise<number> | undefined;
+  private static async queueTransaction<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+    const db = await this.openPendingImageDb();
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const tx = db.transaction('orders', mode);
+        const request = action(tx.objectStore('orders'));
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = tx.onerror = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  }
+  static async pendingOrders(): Promise<Order[]> {
+    const orders = await this.queueTransaction('readonly', store => store.getAll()) as Order[];
+    this.pendingOrderIds = new Set(orders.map(o => o.id));
+    return orders;
+  }
+  static async drainOrderQueue(): Promise<number> {
+    if (this.queueRunning) return this.queueRunning;
+    const run = async () => {
+      const pending = await this.pendingOrders();
+      if (!pending.length || this.isRestoreProtectionActive()) return pending.length;
+      if (!(await this.checkSupabaseConnection())) return pending.length;
+      for (const queued of pending) {
+        try {
+          const order = await this.persistOrderAttachments(queued);
+          await this.queueTransaction('readwrite', store => store.put(order));
+          const payload = {
+            id: order.id, order_code: order.orderCode, customer_name: order.customerName,
+            type: order.type, product_name: order.productName, color: order.color,
+            quantity: order.quantity, unit_price: order.unitPrice, total_price: order.totalPrice,
+            paid_amount: order.paidAmount, debt_amount: order.debtAmount, status: order.status,
+            created_at: order.createdAt,
+            order_images: JSON.stringify({ images: order.orderImages || [], notes: order.notes || '', surcharge: order.surcharge || 0 })
+          };
+          const existing = await supabase.from('orders').select('*').eq('id', order.id).maybeSingle();
+          if (existing.error) throw existing.error;
+          let saved = existing.data;
+          if (!saved) {
+            const result = await supabase.rpc('create_legacy_order_with_advance', { p_order: payload });
+            if (result.error) throw result.error;
+            saved = result.data;
+          }
+          if (!saved || saved.id !== order.id || saved.customer_name !== order.customerName || Number(saved.total_price) !== order.totalPrice) throw new Error('Đơn trên cloud không khớp, cần đối soát.');
+          if (order.items?.length) {
+            const remote = await supabase.from('order_items').select('id').eq('order_id', order.id);
+            if (remote.error) throw remote.error;
+            const ids = new Set((remote.data || []).map(i => i.id));
+            const missing = order.items.filter(i => !ids.has(i.id));
+            if (missing.length) await this.syncOrderItems(order.id, missing);
+          }
+          const local = this.getOrders();
+          const index = local.findIndex(o => o.id === order.id);
+          const confirmed = { ...order, paidAmount: Number(saved.paid_amount), debtAmount: Number(saved.debt_amount), status: saved.status as Order['status'] };
+          if (!Number.isSafeInteger(confirmed.paidAmount) || !Number.isSafeInteger(confirmed.debtAmount)) throw new Error('Số dư cloud không hợp lệ.');
+          if (index >= 0) local[index] = confirmed; else local.unshift(confirmed);
+          this.saveOrders(local);
+          await this.queueTransaction('readwrite', store => store.delete(order.id));
+          this.pendingOrderIds.delete(order.id);
+          window.dispatchEvent(new Event('supabase_sync_success'));
+        } catch (error) {
+          console.error('Pending order retained:', queued.id, error);
+          window.dispatchEvent(new Event('supabase_sync_error'));
+        }
+      }
+      return (await this.pendingOrders()).length;
+    };
+    this.queueRunning = run();
+    try { return await this.queueRunning; } finally { this.queueRunning = undefined; }
   }
 
   static async persistOrderImage(source: string): Promise<string> {
@@ -1336,7 +1411,18 @@ export class StorageManager {
   }
 
   static async addOrder(order: Omit<Order, 'id' | 'orderCode'> & { createdAt?: string }): Promise<Order> {
-    order = await this.persistOrderAttachments(order);
+    const journal = new Map<string, Promise<string>>();
+    const preserve = (source: string) => {
+      if (!journal.has(source)) journal.set(source, this.journalImage(this.resolveBackupAsset(source) || source));
+      return journal.get(source)!;
+    };
+    order = { ...order, orderImages: await Promise.all((order.orderImages || []).map(preserve)),
+      items: await Promise.all((order.items || []).map(async (item, index) => {
+        const { rawFile, extraRawFiles, ...rest } = item;
+        return { ...rest, id: item.id || 'item_' + crypto.randomUUID(),
+          image: item.image ? await preserve(item.image) : undefined,
+          extraImages: await Promise.all((item.extraImages || []).map(preserve)) };
+      })) };
     const randomCode = Math.floor(1000 + Math.random() * 9000);
     const prefix = order.type === 'dtf' ? 'ORD-DTF-' : 'ORD-TS-';
     const qty = order.type === 'dtf' ? this.extractLengthFromOrder(order) : order.quantity;
@@ -1350,66 +1436,12 @@ export class StorageManager {
 
     // Persist locally first so slow or unavailable remote services never block invoicing.
     const orders = this.getOrders();
+    await this.queueTransaction('readwrite', store => store.put(newOrder));
+    this.pendingOrderIds.add(newOrder.id);
     orders.unshift(newOrder);
     this.saveOrders(orders);
 
-    // Best-effort sync to Supabase.
-    if (this.isSupabaseActive) {
-      void (async () => {
-      const payload: any = {
-        id: newOrder.id,
-        order_code: newOrder.orderCode,
-        customer_name: newOrder.customerName,
-        type: newOrder.type,
-        product_name: newOrder.productName,
-        color: (newOrder.color || '').replace(/\(Phân khúc nhập sỉ\)/gi, '').trim(),
-        quantity: newOrder.quantity,
-        unit_price: newOrder.unitPrice,
-        total_price: newOrder.totalPrice,
-        paid_amount: newOrder.paidAmount,
-        debt_amount: newOrder.debtAmount,
-        status: newOrder.status,
-        created_at: newOrder.createdAt
-      };
-
-      // Embed both notes and orderImages under order_images column to avoid schema limitations
-      payload.order_images = JSON.stringify({
-        images: newOrder.orderImages || [],
-        notes: newOrder.notes || '',
-        surcharge: newOrder.surcharge || 0
-      });
-
-      try {
-        const { data: savedOrder, error } = await supabase.rpc(
-          'create_legacy_order_with_advance', { p_order: payload }
-        );
-        if (error) throw error;
-        if (!savedOrder || savedOrder.id !== newOrder.id
-            || !Number.isSafeInteger(Number(savedOrder.paid_amount))
-            || !Number.isSafeInteger(Number(savedOrder.debt_amount))) {
-          throw new Error('Supabase chưa xác nhận đúng số dư đơn mới.');
-        }
-        // Read back the credit-adjusted numbers; never invent a local paid amount.
-        newOrder.paidAmount=Number(savedOrder.paid_amount);
-        newOrder.debtAmount=Number(savedOrder.debt_amount);
-        newOrder.status=savedOrder.status as Order['status'];
-        const localOrders=this.getOrders();
-        const idx=localOrders.findIndex(o=>o.id===newOrder.id);
-        if(idx>=0) {
-          localOrders[idx]={...localOrders[idx],paidAmount:newOrder.paidAmount,
-            debtAmount:newOrder.debtAmount,status:newOrder.status};
-          this.saveOrders(localOrders);
-        }
-        window.dispatchEvent(new Event('supabase_sync_success'));
-
-        if (newOrder.items && newOrder.items.length > 0) {
-          await this.syncOrderItems(newOrder.id, newOrder.items);
-        }
-      } catch (err: any) {
-        console.error('Supabase order initial sync failed:', err);
-      }
-      })();
-    }
+    void this.drainOrderQueue().catch(error => console.error('Order queue:', error));
 
     // Adjust product stock based on items in cart or single order
     if (order.items && order.items.length > 0) {
@@ -1513,6 +1545,7 @@ export class StorageManager {
   }
 
   static async updateOrder(id: string, updatedFields: Partial<Order>): Promise<void> {
+    if ((await this.pendingOrders()).some(o => o.id === id)) throw new Error('Đơn đang chờ đồng bộ, vui lòng thử lại sau.');
     const orders = this.getOrders();
     const idx = orders.findIndex(o => o.id === id);
     if (idx === -1) return;
@@ -1691,6 +1724,7 @@ export class StorageManager {
   }
 
   static async deleteOrder(id: string): Promise<void> {
+    if ((await this.pendingOrders()).some(o => o.id === id)) throw new Error('Đơn đang chờ đồng bộ, vui lòng thử lại sau.');
     const orders = this.getOrders();
     const orderToDelete = orders.find(order => order.id === id);
     if (!orderToDelete) return;
