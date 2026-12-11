@@ -1271,11 +1271,19 @@ export class StorageManager {
   }
 
   private static async persistOrderAttachments<T extends Partial<Order>>(order: T): Promise<T> {
-    const pending = new Map<string, Promise<string>>();
-    const persist = (source: string) => {
-      if (!pending.has(source)) pending.set(source, this.persistOrderImage(source));
-      return pending.get(source)!;
-    };
+    const sources = [...new Set([
+      ...(order.orderImages || []),
+      ...(order.items || []).flatMap(item => [...(item.image ? [item.image] : []), ...(item.extraImages || [])])
+    ])];
+    const uploaded = new Map<string, string>();
+    for (let i = 0; i < sources.length; i += 4) {
+      const results = await Promise.allSettled(sources.slice(i, i + 4).map(async source => {
+        uploaded.set(source, await this.persistOrderImage(source));
+      }));
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
+    }
+    const persist = (source: string) => uploaded.get(source) || source;
     const result = { ...order };
     if (order.orderImages !== undefined) result.orderImages = await Promise.all(order.orderImages.map(persist));
     if (order.items !== undefined) result.items = await Promise.all(order.items.map(async item => ({
