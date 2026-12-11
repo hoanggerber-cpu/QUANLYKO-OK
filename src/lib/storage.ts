@@ -1253,15 +1253,56 @@ export class StorageManager {
   }
 
   // Object URLs are browser-local previews, never durable cloud references.
+  // Separate durable image journal; backup restore never clears this database.
+  private static openPendingImageDb(): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open('petshirt-pending-images', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('images');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  private static async journalImage(source: string): Promise<string> {
+    if (!/^(blob:|data:)/i.test(source)) return source;
+    const response = await fetch(source);
+    if (!response.ok) throw new Error('Không đọc được ảnh gốc.');
+    const blob = await response.blob();
+    const id = crypto.randomUUID();
+    const db = await this.openPendingImageDb();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('images', 'readwrite');
+        tx.objectStore('images').put(blob, id);
+        tx.oncomplete = () => resolve();
+        tx.onabort = tx.onerror = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+    return 'pending-image://' + id;
+  }
+
+  private static async readJournalImage(source: string): Promise<Blob> {
+    const db = await this.openPendingImageDb();
+    try {
+      return await new Promise<Blob>((resolve, reject) => {
+        const req = db.transaction('images', 'readonly').objectStore('images').get(source.slice('pending-image://'.length));
+        req.onsuccess = () => req.result instanceof Blob ? resolve(req.result) : reject(new Error('Không tìm thấy ảnh chờ đồng bộ.'));
+        req.onerror = () => reject(req.error);
+      });
+    } finally { db.close(); }
+  }
+
   static async persistOrderImage(source: string): Promise<string> {
-    if (!/^(blob:|data:|backup-asset:)/i.test(source)) return source;
+    if (!/^(blob:|data:|backup-asset:|pending-image:)/i.test(source)) return source;
     const resolved = this.resolveBackupAsset(source) || source;
     if (!this.isSupabaseActive || resolved.startsWith('backup-asset:')) {
       throw new Error('Ảnh chưa đồng bộ. Hãy kết nối Supabase và thử lại, không đóng trang.');
     }
-    const response = await fetch(resolved);
-    if (!response.ok) throw new Error('Không đọc được ảnh gốc. Vui lòng đính kèm lại ảnh.');
-    const blob = await response.blob();
+    const blob = source.startsWith('pending-image://') ? await this.readJournalImage(source) : await (async () => {
+      const response = await fetch(resolved);
+      if (!response.ok) throw new Error('Không đọc được ảnh gốc. Vui lòng đính kèm lại ảnh.');
+      return response.blob();
+    })();
     if (!blob.size || !blob.type.startsWith('image/')) throw new Error('Ảnh đính kèm không hợp lệ.');
     const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : blob.type === 'image/gif' ? 'gif' : 'img';
     const path = 'originals/sync_' + crypto.randomUUID() + '.' + ext;
