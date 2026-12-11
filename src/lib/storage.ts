@@ -120,12 +120,16 @@ export class StorageManager {
   }
 
   private static resolveBackupAsset(url?: string): string | undefined {
+    if (url?.startsWith('pending-image://')) return this.pendingPreviewUrls.get(url) || url;
     if (!url?.startsWith('backup-asset://')) return url;
     return this.backupAssetUrls.get(url.slice('backup-asset://'.length)) || url;
   }
 
   private static serializeBackupAsset(url?: string): string | undefined {
     if (!url) return url;
+    for (const [key, objectUrl] of this.pendingPreviewUrls) {
+      if (objectUrl === url) return key;
+    }
     for (const [id, objectUrl] of this.backupAssetUrls) {
       if (objectUrl === url) return `backup-asset://${id}`;
     }
@@ -903,7 +907,8 @@ export class StorageManager {
             surcharge: order.surcharge || localOrder.surcharge
           };
         });
-        const mergedOrders = this.mergeById(protectedRemoteOrders, localOrders)
+        const queuedOrders = await this.pendingOrders();
+        const mergedOrders = this.mergeById(queuedOrders, this.mergeById(protectedRemoteOrders, localOrders))
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         this.saveOrders(mergedOrders);
       }
@@ -1281,7 +1286,9 @@ export class StorageManager {
         tx.onabort = tx.onerror = () => reject(tx.error);
       });
     } finally { db.close(); }
-    return 'pending-image://' + id;
+    const key = 'pending-image://' + id;
+    this.pendingPreviewUrls.set(key, URL.createObjectURL(blob));
+    return key;
   }
 
   private static async readJournalImage(source: string): Promise<Blob> {
@@ -1296,6 +1303,7 @@ export class StorageManager {
   }
 
   private static pendingOrderIds = new Set<string>();
+  private static pendingPreviewUrls = new Map<string, string>();
   private static queueRunning: Promise<number> | undefined;
   private static async queueTransaction<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const db = await this.openPendingImageDb();
@@ -1311,6 +1319,15 @@ export class StorageManager {
   static async pendingOrders(): Promise<Order[]> {
     const orders = await this.queueTransaction('readonly', store => store.getAll()) as Order[];
     this.pendingOrderIds = new Set(orders.map(o => o.id));
+    for (const order of orders) {
+      const sources = [...(order.orderImages || []), ...(order.items || []).flatMap(i => [...(i.image ? [i.image] : []), ...(i.extraImages || [])])];
+      for (const source of new Set(sources)) {
+        if (source.startsWith('pending-image://') && !this.pendingPreviewUrls.has(source)) {
+          try { this.pendingPreviewUrls.set(source, URL.createObjectURL(await this.readJournalImage(source))); }
+          catch (error) { console.error('Pending preview unavailable', error); }
+        }
+      }
+    }
     return orders;
   }
   static async drainOrderQueue(): Promise<number> {
@@ -1318,11 +1335,12 @@ export class StorageManager {
     const run = async () => {
       const pending = await this.pendingOrders();
       if (!pending.length || this.isRestoreProtectionActive()) return pending.length;
-      if (!(await this.checkSupabaseConnection())) return pending.length;
+      const { data: auth, error: authError } = await supabase.auth.getUser();
+      if (authError || !auth.user || !(await this.checkSupabaseConnection())) return pending.length;
       for (const queued of pending) {
         try {
           const order = await this.persistOrderAttachments(queued);
-          await this.queueTransaction('readwrite', store => store.put(order));
+          // Keep original journal references until database confirmation; previews survive failures.
           const payload = {
             id: order.id, order_code: order.orderCode, customer_name: order.customerName,
             type: order.type, product_name: order.productName, color: order.color,
@@ -1417,7 +1435,7 @@ export class StorageManager {
       return journal.get(source)!;
     };
     order = { ...order, orderImages: await Promise.all((order.orderImages || []).map(preserve)),
-      items: await Promise.all((order.items || []).map(async (item, index) => {
+      items: await Promise.all((order.items || []).map(async (item) => {
         const { rawFile, extraRawFiles, ...rest } = item;
         return { ...rest, id: item.id || 'item_' + crypto.randomUUID(),
           image: item.image ? await preserve(item.image) : undefined,
