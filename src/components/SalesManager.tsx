@@ -433,7 +433,9 @@ export default function SalesManager({
     setManualImageSyncBusy(true);
     const urls = new Map<string, string>();
     try {
-      for (const source of new Set(sources)) urls.set(source, await StorageManager.persistOrderImage(source));
+      for (let i = 0, unique = [...new Set(sources)]; i < unique.length; i += 4) {
+        await Promise.all(unique.slice(i, i + 4).map(async source => { urls.set(source, await StorageManager.persistOrderImage(source)); }));
+      }
       apply(urls);
       showToast('Đã tải ảnh lên Supabase. Hãy lưu đơn để đồng bộ liên kết ảnh.', 'success');
     } catch (error) {
@@ -585,89 +587,12 @@ export default function SalesManager({
         setTshirtPrintImage(objectUrl);
         setTshirtPrintFile(file);
 
-        // Upload to Supabase Storage
-        const isOnline = StorageManager.getIsSupabaseActive();
-        if (isOnline) {
-          try {
-            const fileExt = file.name ? file.name.split('.').pop() : 'png';
-            const randId = Math.random().toString(36).substring(2, 11);
-            const fileName = `paste_design_${randId}_${Date.now()}.${fileExt}`;
-            const filePath = `originals/${fileName}`;
-
-            const { data, error } = await withTimeout(
-              supabase.storage
-                .from('order-images')
-                .upload(filePath, file, {
-                  cacheControl: '3600',
-                  upsert: false
-                }),
-              12000
-            );
-
-            if (error) {
-              console.warn('Cannot upload pasted image to Supabase:', error.message);
-            } else if (data) {
-              const { data: publicUrlData } = supabase.storage
-                .from('order-images')
-                .getPublicUrl(filePath);
-              
-              if (publicUrlData?.publicUrl) {
-                setTshirtPrintImage(publicUrlData.publicUrl);
-                showToast('Dán và tải lên ảnh in áo thun thành công!', 'success');
-              }
-            }
-          } catch (err) {
-            console.error('Uploading pasted design failed:', err);
-            showToast('Tải lên ảnh dán thất bại!', 'error');
-          }
-        } else {
-          showToast('Đã dán ảnh (Lưu trữ tạm thời offline)', 'success');
-        }
+        showToast('Đã nhận ảnh. Ảnh sẽ đồng bộ khi nhập sổ.', 'info');
 
       } else if (selectedProductType === 'dtf') {
         if (isManualDtf) {
-          const shouldUploadPrimary = !manualDtfImage;
           addManualDtfImages(pastedImageFiles);
-          if (!shouldUploadPrimary) {
-            showToast(`Đã dán thêm ${pastedImageFiles.length} ảnh PET DTF vào hóa đơn.`, 'success');
-            return;
-          }
-
-          const isOnline = StorageManager.getIsSupabaseActive();
-          if (isOnline) {
-            try {
-              const fileExt = file.name ? file.name.split('.').pop() : 'png';
-              const randId = Math.random().toString(36).substring(2, 11);
-              const fileName = `paste_manual_${randId}_${Date.now()}.${fileExt}`;
-              const filePath = `originals/${fileName}`;
-
-              const { data, error } = await supabase.storage
-                .from('order-images')
-                .upload(filePath, file, {
-                  cacheControl: '3600',
-                  upsert: false
-                });
-
-              if (error) {
-                console.warn('Cannot upload pasted manual image to Supabase:', error.message);
-              } else if (data) {
-                const { data: publicUrlData } = supabase.storage
-                  .from('order-images')
-                  .getPublicUrl(filePath);
-                
-                if (publicUrlData?.publicUrl) {
-                  setManualDtfImage(publicUrlData.publicUrl);
-                  showToast('Dán và tải lên ảnh DTF thủ công thành công!', 'success');
-                }
-              }
-            } catch (err) {
-              console.error('Uploading pasted manual design failed:', err);
-              showToast('Tải lên ảnh dán thất bại!', 'error');
-            }
-          } else {
-            showToast('Đã dán ảnh (Lưu trữ tạm thời offline)', 'success');
-          }
-
+          showToast('Đã nhận ảnh. Ảnh sẽ đồng bộ khi nhập sổ.', 'info');
         } else {
           // Detailed patterns mode
           let targetIndex = dtfItems.length - 1;
@@ -689,45 +614,7 @@ export default function SalesManager({
             setDtfItems(prev => [...prev, { name: designName, length: 0.15, quantity: 1, image: objectUrl, rawFile: file }]);
           }
 
-          const isOnline = StorageManager.getIsSupabaseActive();
-          if (isOnline) {
-            try {
-              const fileExt = file.name ? file.name.split('.').pop() : 'png';
-              const randId = Math.random().toString(36).substring(2, 11);
-              const fileName = `paste_${randId}_${Date.now()}.${fileExt}`;
-              const filePath = `originals/${fileName}`;
-
-              const { data, error } = await supabase.storage
-                .from('order-images')
-                .upload(filePath, file, {
-                  cacheControl: '3600',
-                  upsert: false
-                });
-
-              if (error) {
-                console.warn('Cannot upload pasted pattern image to Supabase:', error.message);
-              } else if (data) {
-                const { data: publicUrlData } = supabase.storage
-                  .from('order-images')
-                  .getPublicUrl(filePath);
-                
-                if (publicUrlData?.publicUrl) {
-                  setDtfItems(prev => prev.map((item, i) => {
-                    if (i === targetIndex) {
-                      return { ...item, image: publicUrlData.publicUrl };
-                    }
-                    return item;
-                  }));
-                  showToast(`Dán và tải lên mẫu in #${targetIndex + 1} thành công!`, 'success');
-                }
-              }
-            } catch (err) {
-              console.error('Uploading pasted pattern failed:', err);
-              showToast('Tải lên ảnh mẫu dán thất bại!', 'error');
-            }
-          } else {
-            showToast(`Đã dán ảnh cho mẫu in #${targetIndex + 1} (Offline)`, 'success');
-          }
+          showToast('Đã nhận ảnh. Ảnh sẽ đồng bộ khi nhập sổ.', 'info');
         }
       }
     };
@@ -738,53 +625,9 @@ export default function SalesManager({
     };
   }, [showModal, selectedProductType, isManualDtf, dtfItems, manualDtfImage]);
 
-  const handleManualDtfImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selectedFiles: File[] = e.target.files ? Array.from(e.target.files) : [];
-    const file = selectedFiles[0];
-    if (!file) return;
-
-    const shouldUploadPrimary = !manualDtfImage;
-    addManualDtfImages(selectedFiles);
+  const handleManualDtfImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    addManualDtfImages(Array.from(e.target.files || []));
     e.target.value = '';
-
-    if (!shouldUploadPrimary) {
-      showToast(`Đã thêm ${selectedFiles.length} ảnh PET DTF vào hóa đơn.`, 'success');
-      return;
-    }
-
-    setUploadingManualDtfImage(true);
-    setUploadingManualDtfImage(false);
-
-    const isOnline = StorageManager.getIsSupabaseActive();
-    if (isOnline) {
-      try {
-        const fileExt = file.name.split('.').pop() || 'png';
-        const randId = Math.random().toString(36).substring(2, 11);
-        const fileName = `manual_${randId}_${Date.now()}.${fileExt}`;
-        const filePath = `originals/${fileName}`;
-
-        const { data, error } = await supabase.storage
-          .from('order-images')
-          .upload(filePath, file, {
-            cacheControl: '3600',
-            upsert: false
-          });
-
-        if (error) {
-          console.warn('Cannot upload manual dtf to Supabase:', error.message);
-        } else if (data) {
-          const { data: publicUrlData } = supabase.storage
-            .from('order-images')
-            .getPublicUrl(filePath);
-          
-          if (publicUrlData?.publicUrl) {
-            setManualDtfImage(publicUrlData.publicUrl);
-          }
-        }
-      } catch (err) {
-        console.error('Uploading manual design failed:', err);
-      }
-    }
   };
 
   // Custom addition of DTF items
@@ -792,46 +635,11 @@ export default function SalesManager({
     setDtfItems(prev => [...prev, { name: `Mẫu ${prev.length + 1}`, length: 0.15, quantity: 1 }]);
   };
 
-  const handleTshirtPrintImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleTshirtPrintImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    setUploadingTshirtPrintImage(true);
-    const objectUrl = URL.createObjectURL(file);
-    setTshirtPrintImage(objectUrl);
+    setTshirtPrintImage(URL.createObjectURL(file));
     setTshirtPrintFile(file);
-    setUploadingTshirtPrintImage(false);
-
-    const isOnline = StorageManager.getIsSupabaseActive();
-    if (isOnline) {
-      try {
-        const fileExt = file.name.split('.').pop() || 'png';
-        const randId = Math.random().toString(36).substring(2, 11);
-        const fileName = `design_${randId}_${Date.now()}.${fileExt}`;
-        const filePath = `originals/${fileName}`;
-
-        const { data, error } = await supabase.storage
-          .from('order-images')
-          .upload(filePath, file, {
-            cacheControl: '3600',
-            upsert: false
-          });
-
-        if (error) {
-          console.warn('Cannot upload to Supabase order-images:', error.message);
-        } else if (data) {
-          const { data: publicUrlData } = supabase.storage
-            .from('order-images')
-            .getPublicUrl(filePath);
-          
-          if (publicUrlData?.publicUrl) {
-            setTshirtPrintImage(publicUrlData.publicUrl);
-          }
-        }
-      } catch (err) {
-        console.error('Uploading design failed:', err);
-      }
-    }
   };
 
   const handleRemoveDtfItem = (index: number) => {
@@ -860,37 +668,6 @@ export default function SalesManager({
     handleUpdateDtfItem(index, 'image', objectUrl);
     handleUpdateDtfItem(index, 'rawFile', file);
 
-    // Upload to Supabase Storage 'order-images' bucket
-    const isOnline = StorageManager.getIsSupabaseActive();
-    if (isOnline) {
-      try {
-        const fileExt = file.name.split('.').pop() || 'png';
-        const randId = Math.random().toString(36).substring(2, 11);
-        const fileName = `${randId}_${Date.now()}.${fileExt}`;
-        const filePath = `originals/${fileName}`;
-
-        const { data, error } = await supabase.storage
-          .from('order-images')
-          .upload(filePath, file, {
-            cacheControl: '3600',
-            upsert: false
-          });
-
-        if (error) {
-          console.warn('Cannot upload to Supabase storage bucket order-images:', error.message);
-        } else if (data) {
-          const { data: publicUrlData } = supabase.storage
-            .from('order-images')
-            .getPublicUrl(filePath);
-          
-          if (publicUrlData?.publicUrl) {
-            handleUpdateDtfItem(index, 'image', publicUrlData.publicUrl);
-          }
-        }
-      } catch (err) {
-        console.error('Supabase Storage Upload failed unexpectedly:', err);
-      }
-    }
   };
 
   const handleImageUpload = async (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1285,78 +1062,14 @@ export default function SalesManager({
 
     setIsSavingOrder(true);
 
-    // 1. Process cart items to upload raw files or images to Supabase Storage and strip any tail-end descriptions
-    const cleanCartItems = await Promise.all(
-      cartItems.map(async (item) => {
-        let imageUrl = item.image;
-        let fileToUpload = item.rawFile;
-
-        // If there is no rawFile but we have a blob URL or image URL that is locally referenced (starts with "blob:" or "data:")
-        // we can dynamically turn it into a File object.
-        if (!fileToUpload && imageUrl && (imageUrl.startsWith('blob:') || imageUrl.startsWith('data:'))) {
-          const convertedFile = await urlToFile(imageUrl, 'item');
-          if (convertedFile) {
-            fileToUpload = convertedFile;
-          }
-        }
-
-        // Upload the file if present and get its public storage URL
-        if (fileToUpload && (!imageUrl || !/^https?:\/\//i.test(imageUrl))) {
-          try {
-            const file = fileToUpload;
-            const fileExt = file.name ? file.name.split('.').pop() || 'png' : 'png';
-            const randId = Math.random().toString(36).substring(2, 11);
-            const fileName = `item_${randId}_${Date.now()}.${fileExt}`;
-            const filePath = `originals/${fileName}`;
-
-            const { data, error } = await withTimeout(
-              supabase.storage
-                .from('order-images')
-                .upload(filePath, file, {
-                  cacheControl: '3600',
-                  upsert: false
-                }),
-              12000
-            );
-
-            if (error) {
-              console.warn('Cannot upload file of cart item to Supabase:', error.message);
-            } else if (data) {
-              const { data: publicUrlData } = supabase.storage
-                .from('order-images')
-                .getPublicUrl(filePath);
-
-              if (publicUrlData?.publicUrl) {
-                imageUrl = publicUrlData.publicUrl;
-              }
-            }
-          } catch (uploadErr) {
-            console.error('Error uploading item file during submit:', uploadErr);
-          }
-        }
-
-        const extraAttachments: DtfAttachment[] = (item.extraImages || []).map((image, index) => ({
-          image,
-          rawFile: item.extraRawFiles?.[index]
-        }));
-        const uploadedExtraImages = extraAttachments.length > 0
-          ? await uploadDtfAttachments(extraAttachments, `item_extra_${item.id}`)
-          : [];
-
-        // Clean up text in color and product name
-        const cleanColor = (item.color || '').replace(/\(Phân khúc nhập sỉ\)/gi, '').trim();
-        const cleanProductName = (item.productName || '').replace(/\(Phân khúc nhập sỉ\)/gi, '').trim();
-        const { rawFile, extraRawFiles, ...cleanItem } = item;
-
-        return {
-          ...cleanItem,
-          productName: cleanProductName,
-          color: cleanColor,
-          image: imageUrl || undefined,
-          extraImages: uploadedExtraImages
-        };
-      })
-    );
+    // Collect previews only; StorageManager uploads the entire order in one batch.
+    const cleanCartItems = cartItems.map(item => ({
+      ...item,
+      productName: (item.productName || '').replace(/\(Phân khúc nhập sỉ\)/gi, '').trim(),
+      color: (item.color || '').replace(/\(Phân khúc nhập sỉ\)/gi, '').trim(),
+      image: item.image || (item.rawFile ? URL.createObjectURL(item.rawFile) : undefined),
+      extraImages: item.extraImages || []
+    }));
 
     // Synthesize billing configurations
     const firstType = cleanCartItems[0].type;
@@ -1378,7 +1091,7 @@ export default function SalesManager({
     const finalUnitPrice = cleanCartItems[0]?.unitPrice || 0;
 
     const uploadedDtfAttachments = cleanCartItems.some(item => item.type === 'dtf')
-      ? await uploadDtfAttachments(dtfOrderAttachments, 'new_dtf')
+      ? dtfOrderAttachments.map(a => a.image)
       : [];
     const orderImagesUrl = Array.from(new Set([
       ...cleanCartItems.map(item => item.image).filter(Boolean) as string[],
