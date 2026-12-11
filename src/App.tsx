@@ -194,30 +194,31 @@ export default function App() {
   // 3. Listen to Realtime updates from Supabase to auto-sync cross-device actions
   useEffect(() => {
     if (isLoggedIn && isSupabaseOnline) {
-      console.log('Initializing Supabase Realtime Listener...');
-      const channel = supabase
-        .channel('db_realtime_changes')
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public' },
-          async (payload) => {
-            console.log('Realtime change event received from Supabase:', payload);
-            try {
-              // Re-fetch all fresh records from database and update local storage/memory states
-              if (isEditing()) {
-                setRefreshNotice('Dữ liệu trên cloud đã thay đổi. Lưu nội dung đang nhập rồi bấm Đồng bộ.');
-                return;
-              }
-              await refreshCloudSnapshot();
-            } catch (e) {
-              console.error('Realtime auto-sync error:', e);
-            }
+      let dirty = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let disposed = false;
+      const schedule = () => {
+        dirty = true;
+        if (disposed || timer !== undefined) return;
+        timer = setTimeout(async () => {
+          timer = undefined;
+          if (disposed || !dirty) return;
+          if (refreshInFlight.current || isEditing() || document.visibilityState !== 'visible' || StorageManager.isRestoreProtectionActive()) {
+            schedule();
+            return;
           }
-        )
+          dirty = false;
+          await refreshCloudSnapshot();
+          if (dirty) schedule();
+        }, 1500);
+      };
+      const channel = supabase.channel('db_realtime_changes')
+        .on('postgres_changes', { event: '*', schema: 'public' }, schedule)
         .subscribe();
-
       return () => {
-        supabase.removeChannel(channel);
+        disposed = true;
+        if (timer !== undefined) clearTimeout(timer);
+        void supabase.removeChannel(channel);
       };
     }
   }, [isLoggedIn, isSupabaseOnline]);
