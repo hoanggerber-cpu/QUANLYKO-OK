@@ -44,6 +44,34 @@ export default function App() {
   // Status flags
   const [isSupabaseOnline, setIsSupabaseOnline] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [allSyncBusy, setAllSyncBusy] = useState(false);
+  const syncBusyRef = useRef(false);
+  const syncAllPending = async (manual = false) => {
+    if (syncBusyRef.current || StorageManager.isRestoreProtectionActive()) return;
+    syncBusyRef.current = true;
+    if (manual) setAllSyncBusy(true);
+    try {
+      const count = await StorageManager.drainOrderQueue();
+      setPendingSyncCount(count);
+      if (manual) {
+        if (count) setRefreshNotice(count + ' đơn chưa đồng bộ. Dữ liệu vẫn được giữ trên máy.');
+        else await refreshCloudSnapshot();
+      }
+    } catch (error) {
+      setRefreshNotice('Chưa xác nhận đồng bộ. Dữ liệu chờ vẫn được giữ.');
+      console.error(error);
+    } finally { syncBusyRef.current = false; setAllSyncBusy(false); }
+  };
+  useEffect(() => {
+    if (!isLoggedIn || trackingId) return;
+    const retry = () => { if (document.visibilityState === 'visible') void syncAllPending(); };
+    const timer = window.setInterval(retry, 30000);
+    window.addEventListener('online', retry);
+    document.addEventListener('visibilitychange', retry);
+    retry();
+    return () => { window.clearInterval(timer); window.removeEventListener('online', retry); document.removeEventListener('visibilitychange', retry); };
+  }, [isLoggedIn, trackingId]);
   const [legacyFinanceTick, setLegacyFinanceTick] = useState(0);
   const [legacyFinanceSyncing, setLegacyFinanceSyncing] = useState(false);
   // A Safari tab can remain open for days. Never refresh while an editor is active.
@@ -158,6 +186,7 @@ export default function App() {
     async function initData() {
       try {
         await StorageManager.initializeBackupAssets();
+        await StorageManager.pendingOrders();
         if (StorageManager.isRestoreProtectionActive()) {
           setIsSupabaseOnline(false);
           setProducts(StorageManager.getProducts());
@@ -240,6 +269,7 @@ export default function App() {
   const handleAddOrder = async (newOrder: Omit<Order, 'id' | 'orderCode'> & { createdAt?: string }) => {
     try {
       await StorageManager.addOrder(newOrder);
+      void syncAllPending();
       // Reload orders and products (since products stock changes)
       setOrders(StorageManager.getOrders());
       setProducts(StorageManager.getProducts());
@@ -423,6 +453,10 @@ export default function App() {
             <Database className="w-3.5 h-3.5 text-blue-400" />
             <span className="text-slate-400">Trạng thái CSDL:</span>
           </div>
+          <button type="button" disabled={allSyncBusy} onClick={() => void syncAllPending(true)} className="rounded-lg bg-blue-600 text-white py-2 disabled:opacity-50">
+            {allSyncBusy ? 'Đang đồng bộ...' : 'ĐỒNG BỘ TẤT CẢ'}
+          </button>
+          {pendingSyncCount > 0 && <span className="text-amber-400">{pendingSyncCount} đơn đang chờ đồng bộ</span>}
           {isSupabaseOnline ? (
             <span className="text-emerald-450 font-bold flex items-center gap-1.2 font-mono">
               <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block animate-ping"></span>
