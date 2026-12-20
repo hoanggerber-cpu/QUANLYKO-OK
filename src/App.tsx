@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Product, Order, Customer, OrderType } from './types';
 import { StorageManager, supabase } from './lib/storage';
+import { mirrorDesktopLedger } from './lib/localImageArchive';
 import Login from './components/Login';
 import PasswordRecovery from './components/PasswordRecovery';
 import SalesManager from './components/SalesManager';
@@ -27,6 +28,14 @@ import {
 
 export default function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    const mirror = () => void mirrorDesktopLedger().catch(error => console.error('Native recovery snapshot failed', error));
+    mirror();
+    const timer = window.setInterval(mirror, 5000);
+    window.addEventListener('supabase_sync_success', mirror);
+    return () => { window.clearInterval(timer); window.removeEventListener('supabase_sync_success', mirror); };
+  }, [isLoggedIn]);
   const [passwordSetupMode, setPasswordSetupMode] = useState(() => {
     const fragment = new URLSearchParams(window.location.hash.slice(1));
     return ['recovery', 'invite'].includes(fragment.get('type') || '') || fragment.has('error_code');
