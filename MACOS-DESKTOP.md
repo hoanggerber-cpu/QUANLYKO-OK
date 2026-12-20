@@ -4,7 +4,7 @@ This is the first step toward local-first; the web tracking service and existing
 
 ## Try safely
 - In the existing web app, finish pending sync, export the existing full backup, and keep a separate copy. Never clear website data. Existing cloud images are NOT deleted.
-- Build desktop via the macOS Desktop Preview workflow, or on a Mac with Node 22, Xcode command-line tools and Rust installed: npm ci; cargo install tauri-cli --version '^2' --locked; cargo tauri build --bundles dmg.
+- Build desktop via the macOS Desktop Preview workflow, or on a Mac with Node 22, Xcode command-line tools and Rust installed: npm ci; cargo install tauri-cli --version '^2' --locked; cargo tauri icon src-tauri/app-icon.svg; cargo tauri build --bundles dmg.
 - The unsigned preview installer may require an approved local installation; notarization is not configured.
 - First login requires Supabase. The desktop has a separate WebKit profile; do not expect unsynced browser-only data to be present automatically.
 - Verify desktop against customer tracking links and data counts before using it as the primary app. Existing backup import replaces data: only use on a test copy, never mix files from different owners.

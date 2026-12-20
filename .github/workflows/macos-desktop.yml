@@ -30,6 +30,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - run: npx --yes @tauri-apps/cli@2 icon src-tauri/app-icon.svg
       - run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles dmg
       - uses: actions/upload-artifact@v4
         with:
