@@ -668,7 +668,7 @@ export default function SalesManager({
   };
 
   const handleDtfImagePaste = (index: number, event: React.ClipboardEvent<HTMLDivElement>) => {
-    const image = Array.from(event.clipboardData.items)
+    const image = Array.from<DataTransferItem>(event.clipboardData.items)
       .find(item => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
     if (!image) return;
     event.preventDefault();
