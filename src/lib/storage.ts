@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { archiveOriginal, imageDigest, makeCustomerPreview } from './localImageArchive';
 import { Product, Order, OrderItem, Customer, DashboardStats, OrderType, PaymentHistory, TemporaryBill } from '../types';
 import { getOrderProductSummary } from '../utils/orderSummary';
 import { getPendingLegacyReceipt, queueLegacyReceipt, syncLegacyReceipt } from './legacyFinanceOutbox';
@@ -1276,6 +1277,7 @@ export class StorageManager {
     const response = await fetch(source);
     if (!response.ok) throw new Error('Không đọc được ảnh gốc.');
     const blob = await response.blob();
+    await archiveOriginal(blob);
     const id = crypto.randomUUID();
     const db = await this.openPendingImageDb();
     try {
@@ -1397,11 +1399,23 @@ export class StorageManager {
       return response.blob();
     })();
     if (!blob.size || !blob.type.startsWith('image/')) throw new Error('Ảnh đính kèm không hợp lệ.');
-    const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : blob.type === 'image/gif' ? 'gif' : 'img';
-    const path = 'originals/sync_' + crypto.randomUUID() + '.' + ext;
-    const { error } = await supabase.storage.from('order-images').upload(path, blob, { contentType: blob.type, upsert: false });
-    if (error) throw new Error('Không tải được ảnh lên Supabase: ' + error.message);
-    return supabase.storage.from('order-images').getPublicUrl(path).data.publicUrl;
+    // No preview is published until the original has been archived locally.
+    const originalHash = await archiveOriginal(blob);
+    const preview = await makeCustomerPreview(blob);
+    const previewHash = await imageDigest(preview);
+    const ext = preview.type === 'image/webp' ? 'webp' : preview.type === 'image/png' ? 'png' : 'jpg';
+    const path = 'previews/v1/' + originalHash + '_' + previewHash + '.' + ext;
+    const bucket = supabase.storage.from('order-images');
+    const { error } = await bucket.upload(path, preview, { contentType: preview.type, upsert: false });
+    if (error) {
+      // An interrupted retry may already have uploaded this exact file.
+      // Verify its bytes before reusing the link; never overwrite existing images.
+      const existing = await bucket.download(path);
+      if (existing.error || !existing.data || await imageDigest(existing.data) !== previewHash) {
+        throw new Error('Không tải được ảnh lên Supabase: ' + error.message);
+      }
+    }
+    return bucket.getPublicUrl(path).data.publicUrl;
   }
 
   private static async persistOrderAttachments<T extends Partial<Order>>(order: T): Promise<T> {

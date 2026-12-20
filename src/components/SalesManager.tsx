@@ -210,13 +210,7 @@ export default function SalesManager({
       return (await Promise.all(attachments.map(async attachment => {
         if (!attachment.rawFile || /^https?:\/\//i.test(attachment.image)) return attachment.image;
         try {
-          const fileExt = attachment.rawFile.name.split('.').pop() || 'png';
-          const filePath = `originals/${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}.${fileExt}`;
-          const { data, error } = await withTimeout(
-            supabase.storage.from('order-images').upload(filePath, attachment.rawFile, { cacheControl: '3600', upsert: false }),
-            12000
-          );
-          if (!error && data) return supabase.storage.from('order-images').getPublicUrl(filePath).data.publicUrl;
+          return await StorageManager.persistOrderImage(attachment.image);
         } catch (error) {
           console.error('Uploading DTF attachment failed:', error);
         }
@@ -262,10 +256,7 @@ export default function SalesManager({
       let imageUrl = item.image;
       if (item.rawFile && (!imageUrl || !/^https?:\/\//i.test(imageUrl))) {
         try {
-          const fileExt = item.rawFile.name.split('.').pop() || 'png';
-          const filePath = `originals/edit_tshirt_${Date.now()}_${Math.random().toString(36).substring(2, 9)}.${fileExt}`;
-          const { data, error } = await supabase.storage.from('order-images').upload(filePath, item.rawFile, { cacheControl: '3600', upsert: false });
-          if (!error && data) imageUrl = supabase.storage.from('order-images').getPublicUrl(filePath).data.publicUrl;
+          imageUrl = await StorageManager.persistOrderImage(imageUrl || URL.createObjectURL(item.rawFile));
         } catch (error) {
           console.error('Uploading edited T-shirt image failed:', error);
         }

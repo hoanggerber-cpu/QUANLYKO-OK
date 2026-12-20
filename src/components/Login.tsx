@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ShieldCheck, LogIn, Sparkles, Eye, EyeOff, ShieldAlert } from 'lucide-react';
 import { supabase } from '../lib/storage';
+import { getPublicAppUrl } from '../utils/publicUrl';
 
 interface LoginProps {
   onLoginSuccess: (username: string) => void;
@@ -23,7 +24,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
       // The redirect URL must be included in Supabase Auth's Redirect URLs allowlist.
       const { error: recoveryError } = await supabase.auth.resetPasswordForEmail(
         'hoangkenlee@gmail.com',
-        { redirectTo: window.location.origin + '/' }
+        { redirectTo: getPublicAppUrl() + '/' }
       );
       if (recoveryError) throw recoveryError;
       setRecoverySent(true);

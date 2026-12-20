@@ -1,0 +1,10 @@
+{
+  "identifier": "default",
+  "description": "Local desktop only",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}
